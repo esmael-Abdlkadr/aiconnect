@@ -10,6 +10,7 @@ import type {
   AiConnect, ChatRequest, ChatResponse, ConnectionState, ProviderSession, ToolCall, ToolCallOptions, ToolResumeOptions,
   ToolSource,
 } from '@tensorpass/aiconnect';
+import { INTERRUPTED_RESULT } from './interruptedCalls.ts';
 import { conversationKey } from './savedConversation.ts';
 import type { ChatTurn, UseAiChatOptions } from './useAiChat.ts';
 import { answer, cells, connect, runCleanups, useAiChat } from './chatHook.testing.ts';
@@ -185,6 +186,27 @@ test('a page whose source has no resume gives a call left running the interrupte
   assert.match(read[0], /interrupted/);
   assert.deepEqual(plain.runs, []);
 });
+
+test('a page loaded once the free answers ended gives their waiting call the interrupted result',
+  async (t) => {
+    const tab = openTab(t);
+    tab.set(KEY, leftRunning({ account: 'tensorpass', free: true }));
+    const later = session((request) => answer(request, 'Here is the yearly report.'));
+    connect(later.session, { account: 'tensorpass', signInId: 'first' });
+    const { client } = cells.context as { client: AiConnect & { state: ConnectionState } };
+    const connected = client.state;
+    client.state = { status: 'noWallet', free: { left: 0, ended: 'free_used' } };
+    Object.assign(client, { settledState: async () => client.state });
+    const after = source(() => Promise.resolve('Report: 12 pages'));
+    useRenderedChat({ system: SYSTEM, tools: after.tools });
+    await settle();
+    assert.equal(useRenderedChat({ system: SYSTEM, tools: after.tools }).turns.length, 1);
+    client.state = connected;
+    await useRenderedChat({ system: SYSTEM, tools: after.tools }).send('Is it ready?');
+    const read = later.requests[0].messages.filter(({ role }) => role === 'tool').map(({ content }) => String(content));
+    assert.equal(read.length, 1);
+    assert.ok(read[0].includes(INTERRUPTED_RESULT));
+  });
 
 test('a page the free answers answer asks the source for the result of their conversation\'s waiting call',
   async (t) => {
